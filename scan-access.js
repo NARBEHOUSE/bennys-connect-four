@@ -14,7 +14,7 @@
  function htmlText(value){const tmp=document.createElement('div');tmp.innerHTML=String(value??'');return tmp.textContent.trim()}
  function descriptor(){
   let key,items,parent;
-  if(state.mode==='menu'||state.mode==='pause'||(isTic&&state.mode==='gameover')){
+  if(state.mode==='menu'||state.mode==='pause'||state.mode==='gameover'){
    const sub=state.mode==='menu'?state.menuState:state.mode==='pause'?state.pauseMenuState:'gameover';
    const native=state.mode==='menu'?menus[state.menuState]:state.mode==='pause'?(state.pauseMenuState==='settings'?menus.pauseSettings:menus.pause):menus.gameover;
    if(!native)return null;key=state.mode+':'+sub;parent=document.getElementById(state.mode==='menu'?'menu-container':'pause-overlay');
@@ -30,7 +30,7 @@
    const pauseEl=pauseElement();if(pauseEl&&pauseEl.style.display!=='none'&&!(isChess&&state.selectedPiece))items.push({id:'pause',label:'Pause',element:pauseEl,pause:true});
   }else return null;
   if(!parent)return null;
-  if(state.mode==='game'&&isChess){parent=document.getElementById('main-content');const board=document.getElementById('game-board-container');if(status.parentElement!==parent||status.nextElementSibling!==board)parent.insertBefore(status,board)}else if(status.parentElement!==parent){const first=parent.querySelector('.menu-button,.menu-grid');if(first)parent.insertBefore(status,first);else parent.prepend(status)}
+  if(state.mode==='game'&&isChess){parent=document.getElementById('main-content');const board=document.getElementById('game-board-container');if(status.parentElement!==parent||status.nextElementSibling!==board)parent.insertBefore(status,board)}else if(status.parentElement!==parent){const first=parent.querySelector('.menu-list');if(first)parent.insertBefore(status,first);else parent.prepend(status)}
   return{key,items,statusHost:status};
  }
  const adapter=NarbeChoiceScanAdapter.create({holdThreshold:config.longPress,stateHost:document.body,speak:rawSpeak,

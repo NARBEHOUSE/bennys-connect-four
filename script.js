@@ -47,21 +47,21 @@ const state = {
     mode: 'menu', // menu, game, pause, gameover
     menuState: 'main', // main, settings
     gameMode: 'single', // single, two
-    
+
     // Board: 6 rows x 7 columns, 0 = empty, 1 = P1, -1 = P2
     board: [],
-    
+
     turn: 1, // 1 for Player 1, -1 for Player 2
-    
+
     // Scanning state
     scanIndex: 0, // Current column being scanned (0-6)
     scanItems: [], // List of available columns
-    
+
     // Menu indices
     menuIndex: 0,
     pauseIndex: 0,
     pauseMenuState: 'main',
-    
+
     // Winning cells for animation
     winningCells: [],
 
@@ -82,6 +82,10 @@ const state = {
 };
 
 const settings = {
+    experience: 'immersive',
+    highContrast: false,
+    motion: 'system',
+    landingSpeech: false,
     themeIndex: 0,
     tts: true,
     sound: true,
@@ -106,14 +110,14 @@ window.addEventListener('click', () => { getAudioCtx(); }, { once: true });
 
 function playSound(type) {
     if (!settings.sound) return;
-    
+
     const ctx = getAudioCtx();
     const osc = ctx.createOscillator();
     const gainNode = ctx.createGain();
-    
+
     osc.connect(gainNode);
     gainNode.connect(ctx.destination);
-    
+
     if (type === 'scan') {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(440, ctx.currentTime);
@@ -162,29 +166,40 @@ function playSound(type) {
 window.onload = init;
 
 function init() {
+    Boardwalk.city();
     loadSettings();
     applyTheme();
     setupInput();
     createDOMStructure();
-    
-    // Scan Manager Integration - restart auto-scan when settings change
+
+    // Scan Manager Integration - sync settings across apps
     if (window.NarbeScanManager) {
         window.NarbeScanManager.subscribe(() => {
+            // If auto scan setting changed, restart or stop accordingly
             if (window.NarbeScanManager.getSettings().autoScan) {
                 startAutoScan();
             } else {
-                resetAutoScan();
+                stopAutoScan();
             }
-            // Refresh menu display if in settings
-            if (state.mode === 'menu' && state.menuState === 'settings') {
-                refreshCurrentMenu();
-            } else if (state.mode === 'pause' && state.pauseMenuState === 'settings') {
-                refreshCurrentMenu();
-            }
+            // Refresh settings menu if it's currently displayed
+            if (state.mode === 'menu' && state.menuState === 'settings') refreshCurrentMenu();
+            if (state.mode === 'pause' && state.pauseMenuState === 'settings') refreshCurrentMenu();
         });
+
+        // Initial check
+        if (!window.NarbeScanManager.getSettings().autoScan) {
+            stopAutoScan();
+        }
     }
-    
+
     showMainMenu();
+}
+
+function stopAutoScan() {
+    if (state.timers.autoScan) {
+        clearInterval(state.timers.autoScan);
+        state.timers.autoScan = null;
+    }
 }
 
 function loadSettings() {
@@ -192,10 +207,14 @@ function loadSettings() {
         const saved = localStorage.getItem('bennys_connectfour_settings');
         if (saved) {
             const parsed = JSON.parse(saved);
-            Object.assign(settings, parsed);
-            
+            for (const key of Object.keys(settings)) {
+                if (typeof parsed?.[key] === typeof settings[key]) settings[key] = parsed[key];
+            }
+            if (settings.experience !== 'classic') settings.experience = 'immersive';
+            if (!['system','reduced','full'].includes(settings.motion)) settings.motion = 'system';
+
             const check = (key, max, def) => {
-                if (typeof settings[key] !== 'number' || settings[key] < 0 || settings[key] >= max) {
+                if (!Number.isInteger(settings[key]) || settings[key] < 0 || settings[key] >= max) {
                     settings[key] = def;
                 }
             };
@@ -203,68 +222,77 @@ function loadSettings() {
             check('themeIndex', themes.length, 0);
             check('p1ColorIndex', playerColors.length, 0);
             check('p2ColorIndex', playerColors.length, 1);
+            if (settings.p1ColorIndex === settings.p2ColorIndex) settings.p2ColorIndex = (settings.p1ColorIndex + 1) % playerColors.length;
             check('highlightColorIndex', highlightColors.length, 0);
             check('scanSpeedIndex', config.scanSpeeds.length, 1);
-            
+
             if (settings.highlightStyle !== 'outline' && settings.highlightStyle !== 'full') {
                 settings.highlightStyle = 'outline';
             }
         } else {
             saveSettings();
         }
-    } catch(e) { 
-        console.error("Error loading settings:", e);
-        saveSettings();
+    } catch(e) {
+        // A denied or corrupt local store must not prevent play.
     }
 }
 
 function saveSettings() {
-    localStorage.setItem('bennys_connectfour_settings', JSON.stringify(settings));
+    // Game-local choices live here. Speech and scanning remain owned by the Hub.
+    try { localStorage.setItem('bennys_connectfour_settings', JSON.stringify(settings)); }
+    catch { /* Storage unavailable. Keep current session preferences. */ }
 }
 
 function createDOMStructure() {
     const mainContent = document.getElementById('main-content');
-    
+
     // Menu
     const menuContainer = document.createElement('div');
     menuContainer.id = 'menu-container';
     menuContainer.className = 'menu-container';
     mainContent.appendChild(menuContainer);
-    
+
     // Game Board Container
     const gameContainer = document.createElement('div');
     gameContainer.id = 'game-board-container';
     gameContainer.className = 'game-container';
     gameContainer.style.display = 'none';
-    
+
     // Turn Indicator
     const turnIndicator = document.createElement('div');
     turnIndicator.id = 'turn-indicator';
     turnIndicator.className = 'turn-indicator';
     gameContainer.appendChild(turnIndicator);
-    
+    const rack = document.createElement('div');
+    rack.className = 'rack';
+    gameContainer.appendChild(rack);
+
     // Column Selector (arrows above board)
     const columnSelector = document.createElement('div');
     columnSelector.id = 'column-selector';
     columnSelector.className = 'column-selector';
     for (let c = 0; c < config.cols; c++) {
-        const arrow = document.createElement('div');
+        const arrow = document.createElement('button');
         arrow.id = `arrow-${c}`;
         arrow.className = 'column-arrow';
-        arrow.innerHTML = '▼';
+        arrow.textContent = String(c + 1);
+        arrow.setAttribute('aria-label', 'Column ' + (c + 1));
         arrow.onclick = () => handleColumnClick(c);
         columnSelector.appendChild(arrow);
     }
-    gameContainer.appendChild(columnSelector);
-    
+    rack.appendChild(columnSelector);
+
     // Board
     const board = document.createElement('div');
     board.id = 'connect-four-board';
     board.className = 'connect-four-board';
-    gameContainer.appendChild(board);
-    
+    rack.appendChild(board);
+    const feedback = document.createElement('div');
+    feedback.id = 'last-move';
+    gameContainer.appendChild(feedback);
+
     mainContent.appendChild(gameContainer);
-    
+
     // Pause Overlay
     const pauseOverlay = document.createElement('div');
     pauseOverlay.id = 'pause-overlay';
@@ -273,10 +301,10 @@ function createDOMStructure() {
     document.body.appendChild(pauseOverlay);
 
     // Pause Icon
-    const pauseIcon = document.createElement('div');
+    const pauseIcon = document.createElement('button');
     pauseIcon.id = 'pause-button-icon';
     pauseIcon.className = 'pause-button-icon';
-    pauseIcon.innerHTML = 'll'; 
+    pauseIcon.textContent = 'Ⅱ  Pause';
     pauseIcon.title = "Pause Game";
     pauseIcon.style.display = 'none';
     pauseIcon.onclick = () => {
@@ -294,7 +322,7 @@ const menus = {
         { text: "Single Player", action: () => startGame('single') },
         { text: "Two Player", action: () => startGame('two') },
         { text: "Settings", action: () => showMenu('settings') },
-        { text: "Exit", action: () => { 
+        { text: "Exit", action: () => {
             speak("Exiting to Hub");
             setTimeout(() => {
                 if (window.parent && window.parent !== window) {
@@ -306,12 +334,18 @@ const menus = {
         } }
     ],
     settings: [
-        { 
-            text: () => `TTS: ${window.NarbeVoiceManager ? (window.NarbeVoiceManager.getSettings().ttsEnabled ? 'On' : 'Off') : (settings.tts ? 'On' : 'Off')}`, 
-            action: () => toggleSetting('tts'), 
-            onPrev: () => toggleSetting('tts') 
+        { text: () => 'Experience: ' + (settings.experience==='immersive'?'Immersive 3D':'Classic 2D'),
+          action: () => chooseView('experience',['classic','immersive']) },
+        { text: () => 'Motion: ' + ({system:'System',full:'Full',reduced:'Reduced'})[settings.motion],
+          action: () => chooseView('motion',['system','full','reduced']) },
+        { text: () => 'High contrast: ' + (settings.highContrast?'On':'Off'), action: () => toggleSetting('highContrast') },
+        { text: () => 'Speak landing row: ' + (settings.landingSpeech?'On':'Off'), action: () => toggleSetting('landingSpeech') },
+        {
+            text: () => `TTS: ${window.NarbeVoiceManager ? (window.NarbeVoiceManager.getSettings().ttsEnabled ? 'On' : 'Off') : (settings.tts ? 'On' : 'Off')}`,
+            action: () => toggleSetting('tts'),
+            onPrev: () => toggleSetting('tts')
         },
-        { 
+        {
             text: () => `Sound: ${settings.sound ? 'On' : 'Off'}`,
             action: () => toggleSetting('sound'),
             onPrev: () => toggleSetting('sound')
@@ -365,7 +399,10 @@ const menus = {
         },
         {
             text: () => {
-                 if(window.NarbeScanManager) return `Scan Speed: ${window.NarbeScanManager.getScanInterval()/1000} Seconds`;
+                if (window.NarbeScanManager) {
+                    const seconds = NarbeScanManager.getScanInterval()/1000;
+                    return 'Scan Speed: ' + seconds + (seconds === 1 ? ' second' : ' seconds');
+                }
                  return `Scan Speed: ${config.scanSpeeds[settings.scanSpeedIndex].label}`;
             },
             action: () => {
@@ -392,6 +429,10 @@ const menus = {
         { text: "Help", action: () => callForHelp() },
         { text: "Main Menu", action: () => showMainMenu() }
     ],
+    gameover: [
+        { text: 'Play Again', action: restartGame },
+        { text: 'Main Menu', action: () => showMainMenu() }
+    ],
     pauseSettings: []
 };
 
@@ -405,31 +446,35 @@ menus.pauseSettings = menus.settings.map(item => {
 function renderMenu(menuName, menuItems, containerId = 'menu-container') {
     const container = document.getElementById(containerId);
     container.innerHTML = '';
-    
-    if (menuName === 'settings') {
-        container.classList.add('settings-layout');
-        container.style.display = 'grid';
-        container.style.gridTemplateColumns = '1fr 1fr';
-        container.style.alignContent = 'center';
-    } else {
-        container.classList.remove('settings-layout');
-        container.style.display = 'flex';
-        container.style.flexDirection = 'column';
-    }
-    
+
+    container.dataset.screen = menuName;
+    container.style.display = 'grid';
+    document.body.dataset.screen = menuName;
+    applyTheme();
+
     // Add Title
     const title = document.createElement('div');
     title.className = state.mode === 'menu' ? 'menu-title' : 'pause-title';
-    
+
     if (menuName === 'main') {
-        title.innerHTML = `BENNY'S<br>CONNECT FOUR`;
+        title.innerHTML = '<small>Benny’s</small>Connect <em>Four</em>';
+        container.insertAdjacentHTML('beforeend', Boardwalk.displayRack());
     } else {
         title.innerHTML = menuName === 'settings' ? "SETTINGS" :
-                          menuName === 'pause' ? "PAUSED" : 
-                          menuName === 'gameover' ? "GAME OVER" : "SETTINGS";
+                          menuName === 'pause' ? "PAUSED" :
+                          menuName === 'gameover' ? state.result : "SETTINGS";
     }
     container.appendChild(title);
 
+    const list = document.createElement('div');
+    list.className = 'menu-list';
+    container.appendChild(list);
+    if (menuName === 'main') {
+        const note = document.createElement('p');
+        note.className = 'controls';
+        note.textContent = 'Space to scan · Enter to select';
+        container.appendChild(note);
+    }
     // Add Buttons
     menuItems.forEach((item, idx) => {
         const btn = document.createElement('button');
@@ -437,34 +482,36 @@ function renderMenu(menuName, menuItems, containerId = 'menu-container') {
         btn.id = `btn-${containerId}-${idx}`;
         const txt = typeof item.text === 'function' ? item.text() : item.text;
         btn.innerHTML = txt;
-        
+
         btn.onclick = () => {
            if (state.mode === 'menu') state.menuIndex = idx;
            else if (state.mode === 'pause') state.pauseIndex = idx;
+           else if (state.mode === 'gameover') state.gameoverIndex = idx;
            item.action();
         };
 
-        container.appendChild(btn);
+        list.appendChild(btn);
     });
-    
+
     updateHighlights();
 }
 
 function showMainMenu() {
+    clearTurnTimers();
     state.mode = 'menu';
     state.menuState = 'main';
     state.menuIndex = -1; // No highlight until Space is pressed
-    
+
     document.getElementById('menu-container').style.display = 'flex';
     document.getElementById('game-board-container').style.display = 'none';
     document.getElementById('pause-overlay').style.display = 'none';
-    
+
     const pauseIcon = document.getElementById('pause-button-icon');
     if (pauseIcon) pauseIcon.style.display = 'none';
-    
+
     renderMenu('main', menus.main);
     speak("Benny's Connect Four.");
-    
+
     state.scanItems = menus.main;
     startAutoScan();
 }
@@ -473,7 +520,7 @@ function showMenu(menuName) {
     state.mode = 'menu';
     state.menuState = menuName;
     state.menuIndex = -1; // No highlight until Space is pressed
-    
+
     const pauseIcon = document.getElementById('pause-button-icon');
     if (pauseIcon) pauseIcon.style.display = 'none';
 
@@ -484,13 +531,14 @@ function showMenu(menuName) {
 }
 
 function openPauseMenu() {
+    clearTurnTimers();
     state.mode = 'pause';
     state.pauseMenuState = 'main';
     state.pauseIndex = -1;
-    
+
     const ov = document.getElementById('pause-overlay');
     ov.style.display = 'flex';
-    
+
     renderMenu('pause', menus.pause, 'pause-overlay');
     state.scanItems = menus.pause;
     speak("Paused");
@@ -509,12 +557,22 @@ function showPauseSettings() {
 function resumeGame() {
     document.getElementById('pause-overlay').style.display = 'none';
     state.mode = 'game';
+    document.body.dataset.screen = 'game';
+    state.scanIndex = -1;
     updateGameScanItems();
+    renderBoard();
+    if (state.gameMode === 'single' && state.turn === -1) queueComputer();
     speak("Resuming Game.");
     startAutoScan();
 }
 
 // --- Settings Logic ---
+
+function chooseView(key, values) {
+    settings[key] = values[(values.indexOf(settings[key]) + 1) % values.length];
+    saveSettings();
+    refreshCurrentMenu();
+}
 
 function toggleSetting(key) {
     if (key === 'tts' && window.NarbeVoiceManager) {
@@ -537,11 +595,11 @@ function cycleSetting(key, dir, max) {
 function cycleColor(key, dir) {
     const otherKey = key === 'p1ColorIndex' ? 'p2ColorIndex' : 'p1ColorIndex';
     let nextVal = settings[key];
-    
+
     do {
         nextVal = (nextVal + dir + playerColors.length) % playerColors.length;
     } while(nextVal === settings[otherKey]);
-    
+
     settings[key] = nextVal;
     saveSettings();
     refreshCurrentMenu();
@@ -564,7 +622,6 @@ function toggleHighlightStyle() {
     settings.highlightStyle = settings.highlightStyle === 'outline' ? 'full' : 'outline';
     saveSettings();
     refreshCurrentMenu();
-    updateGameHighlights();
 }
 
 // --- Game Logic ---
@@ -575,41 +632,45 @@ function initBoard() {
         state.board.push(Array(config.cols).fill(0));
     }
     state.winningCells = [];
+    state.lastMove = null;
 }
 
 function renderBoard() {
     const boardEl = document.getElementById('connect-four-board');
     boardEl.innerHTML = '';
-    
+
     for (let r = 0; r < config.rows; r++) {
         for (let c = 0; c < config.cols; c++) {
             const cell = document.createElement('div');
             cell.className = 'cell';
             cell.id = `cell-${r}-${c}`;
-            
+
             cell.onclick = () => handleColumnClick(c);
-            
+
             const pieceVal = state.board[r][c];
             if (pieceVal !== 0) {
                 const piece = document.createElement('div');
                 piece.className = 'piece';
                 piece.id = `piece-${r}-${c}`;
-                
-                const colorIndex = pieceVal === 1 ? settings.p1ColorIndex : settings.p2ColorIndex;
-                piece.style.backgroundColor = playerColors[colorIndex].hex;
-                
+
+                piece.dataset.player = pieceVal === 1 ? '1' : '2';
+                if (state.lastMove?.r === r && state.lastMove.c === c) {
+                    piece.classList.add('latest');
+                    cell.classList.add('latest-cell');
+                }
+
                 // Check if this is a winning cell
                 if (state.winningCells.some(wc => wc.r === r && wc.c === c)) {
                     piece.classList.add('winning');
                 }
-                
+
                 cell.appendChild(piece);
             }
-            
+
             boardEl.appendChild(cell);
         }
     }
-    
+
     updateTurnIndicator();
     updateGameHighlights();
 }
@@ -617,33 +678,39 @@ function renderBoard() {
 function updateTurnIndicator() {
     const indicator = document.getElementById('turn-indicator');
     if (!indicator) return;
-    
+
     const playerName = state.turn === 1 ? "Player 1" : (state.gameMode === 'single' ? "Computer" : "Player 2");
-    const colorIndex = state.turn === 1 ? settings.p1ColorIndex : settings.p2ColorIndex;
-    
-    indicator.innerHTML = `${playerName}'s Turn <div class="preview-piece" style="background-color: ${playerColors[colorIndex].hex}"></div>`;
+    const next = state.turn === 1 ? '1' : '2';
+    indicator.innerHTML = '<span class="piece" data-player="' + next + '"></span>' + playerName + '’s turn';
+    const last = state.lastMove;
+    document.getElementById('last-move').textContent = last
+        ? 'Last move · Column ' + (last.c + 1) + '  /  Row ' + (last.r + 1)
+        : 'Choose a column to drop your piece';
 }
 
 function startGame(mode) {
+    clearTurnTimers();
+    document.body.dataset.screen = 'game';
+    document.getElementById('pause-overlay').style.display = 'none';
+    document.querySelectorAll('.sparks').forEach(el=>el.remove());
     state.gameMode = mode;
     state.mode = 'game';
     state.turn = 1;
-    state.scanIndex = 0;
+    state.scanIndex = -1;
     state.winningCells = [];
-    
+
     document.getElementById('menu-container').style.display = 'none';
     document.getElementById('game-board-container').style.display = 'flex';
-    
+
     const pauseIcon = document.getElementById('pause-button-icon');
     if (pauseIcon) pauseIcon.style.display = 'flex';
 
     initBoard();
     updateGameScanItems();
     renderBoard();
-    
-    showTurnNotification("Player 1's Turn");
+
     speak("Game Started. Player 1's Turn.");
-    
+
     startAutoScan();
 }
 
@@ -654,20 +721,20 @@ function restartGame() {
 
 function updateGameScanItems() {
     if (state.mode !== 'game') return;
-    
+
     state.scanItems = [];
-    
+
     // Find columns that are not full
     for (let c = 0; c < config.cols; c++) {
         if (state.board[0][c] === 0) {
             state.scanItems.push({
                 type: 'column',
                 col: c,
-                text: `Column ${c + 1}`
+                text: `Column ${c + 1}` + (settings.landingSpeech?', row ' + (getDropRow(c)+1):'')
             });
         }
     }
-    
+
     // If no valid scan index, reset to 0
     if (state.scanIndex >= state.scanItems.length) {
         state.scanIndex = 0;
@@ -677,14 +744,14 @@ function updateGameScanItems() {
 function handleColumnClick(col) {
     if (state.mode !== 'game') return;
     if (state.gameMode === 'single' && state.turn === -1) return; // Computer's turn
-    
+
     // Check if column is full
     if (state.board[0][col] !== 0) {
         playSound('error');
         speak("Column full");
         return;
     }
-    
+
     dropPiece(col);
 }
 
@@ -697,39 +764,32 @@ function dropPiece(col) {
             break;
         }
     }
-    
+
     if (targetRow === -1) return; // Column full
-    
+
     // Place piece
     state.board[targetRow][col] = state.turn;
-    
+
+    state.lastMove = {r:targetRow,c:col};
     playSound('drop');
-    renderBoard();
-    
-    // Animate the drop
-    const piece = document.getElementById(`piece-${targetRow}-${col}`);
-    if (piece) {
-        piece.classList.add('dropping');
-        setTimeout(() => piece.classList.remove('dropping'), 500);
-    }
-    
     // Check for win
     const winResult = checkWin(targetRow, col);
     if (winResult) {
         state.winningCells = winResult;
         renderBoard(); // Re-render to show winning animation
-        
+
         const winner = state.turn === 1 ? "Player 1" : (state.gameMode === 'single' ? "Computer" : "Player 2");
         gameOver(`${winner} Wins!`);
         return;
     }
-    
+
     // Check for draw
     if (isBoardFull()) {
+        renderBoard();
         gameOver("It's a Draw!");
         return;
     }
-    
+
     // Switch turns
     endTurn();
 }
@@ -742,10 +802,10 @@ function checkWin(row, col) {
         [1, 1],  // Diagonal down-right
         [1, -1]  // Diagonal down-left
     ];
-    
+
     for (const [dr, dc] of directions) {
         const cells = [{r: row, c: col}];
-        
+
         // Check in positive direction
         for (let i = 1; i < config.winLength; i++) {
             const r = row + dr * i;
@@ -756,7 +816,7 @@ function checkWin(row, col) {
                 break;
             }
         }
-        
+
         // Check in negative direction
         for (let i = 1; i < config.winLength; i++) {
             const r = row - dr * i;
@@ -767,12 +827,12 @@ function checkWin(row, col) {
                 break;
             }
         }
-        
+
         if (cells.length >= config.winLength) {
             return cells;
         }
     }
-    
+
     return null;
 }
 
@@ -783,41 +843,49 @@ function isBoardFull() {
     return true;
 }
 
+function clearTurnTimers() {
+    clearTimeout(state.timers.turn);
+    clearTimeout(state.timers.cpu);
+}
+
+function queueComputer() {
+    clearTimeout(state.timers.cpu);
+    state.timers.cpu = setTimeout(computerMove, 800);
+}
+
 function endTurn() {
-    state.turn = state.turn === 1 ? -1 : 1;
-    
+    clearTurnTimers();
+    state.turn = -state.turn;
+    state.scanIndex = -1;
     updateGameScanItems();
-    state.scanIndex = 0;
-    
     renderBoard();
-    
-    setTimeout(() => {
-        let playerText = state.turn === 1 ? "Player 1" : "Player 2";
+    const {r,c} = state.lastMove;
+    const piece = document.getElementById('piece-'+r+'-'+c);
+    if (!reducedMotion()) {
+        piece.style.setProperty('--distance', -((r+1) * 100 / .89) + '%');
+        piece.classList.add('dropping');
+    }
+    state.timers.turn = setTimeout(() => {
+        if (state.mode !== 'game') return;
         if (state.gameMode === 'single' && state.turn === -1) {
-            playerText = "Computer";
-        }
-        
-        showTurnNotification(`${playerText}'s Turn`);
-        
-        if (state.gameMode === 'single' && state.turn === -1) {
-            speak("Computer's Turn.");
-            setTimeout(computerMove, 800);
-        } else {
-            speak(`${playerText}'s Turn.`);
-            startAutoScan();
+            speak("Computer's turn.");
+            queueComputer();
+        } else if (!window.classicChoice?.getState().id) {
+            speak(state.turn === 1 ? "Player 1's turn." : "Player 2's turn.");
         }
     }, 300);
 }
 
 function computerMove() {
+    if (state.mode!=='game' || state.gameMode!=='single' || state.turn!==-1) return;
     // Simple AI: Try to win, block opponent wins, or pick best strategic move
     const validCols = [];
     for (let c = 0; c < config.cols; c++) {
         if (state.board[0][c] === 0) validCols.push(c);
     }
-    
+
     if (validCols.length === 0) return;
-    
+
     // Try to win
     for (const col of validCols) {
         const row = getDropRow(col);
@@ -831,7 +899,7 @@ function computerMove() {
             state.board[row][col] = 0;
         }
     }
-    
+
     // Block opponent win
     for (const col of validCols) {
         const row = getDropRow(col);
@@ -845,7 +913,7 @@ function computerMove() {
             state.board[row][col] = 0;
         }
     }
-    
+
     // Prefer center columns
     const centerPref = [3, 2, 4, 1, 5, 0, 6];
     for (const col of centerPref) {
@@ -854,7 +922,7 @@ function computerMove() {
             return;
         }
     }
-    
+
     // Random fallback
     const randomCol = validCols[Math.floor(Math.random() * validCols.length)];
     dropPiece(randomCol);
@@ -868,15 +936,19 @@ function getDropRow(col) {
 }
 
 function gameOver(msg) {
+    clearTurnTimers();
     state.mode = 'gameover';
+    state.result = msg;
+    state.gameoverIndex = -1;
+    document.getElementById('pause-button-icon').style.display = 'none';
+    document.getElementById('turn-indicator').textContent = msg;
+    updateGameHighlights();
+    renderMenu('gameover', menus.gameover, 'pause-overlay');
+    if (settings.experience === 'immersive' && !reducedMotion() && state.winningCells.length) {
+        Boardwalk.celebrate(document.getElementById('game-board-container'));
+    }
     playSound('win');
-    speak("Game Over. " + msg);
-    showTurnNotification(msg, 5000);
-    
-    setTimeout(() => {
-        speak("Returning to Main Menu");
-        showMainMenu();
-    }, 4000);
+    speak('Game over. ' + msg);
 }
 
 // --- Input Handling & Scanning ---
@@ -884,34 +956,12 @@ function gameOver(msg) {
 function setupInput() {
     document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('keyup', handleKeyUp);
-    
-    document.addEventListener('narbe-input-cancelled', (e) => {
-        if (e.detail && (e.detail.key === ' ' || e.detail.code === 'Space')) {
-            clearTimeout(state.timers.space);
-            clearInterval(state.timers.spaceRepeat);
-            const wasBackwardScanning = state.timers.spaceRepeat !== null;
-            state.timers.spaceRepeat = null;
-            state.input.spaceHeld = false;
-            if (e.detail.reason === 'too-short' && !wasBackwardScanning) {
-                scanNext();
-            }
-        }
-        if (e.detail && (e.detail.key === 'Enter' || e.detail.code === 'Enter' || e.detail.code === 'NumpadEnter')) {
-            if (state.timers.enter) clearTimeout(state.timers.enter);
-            state.timers.enter = null;
-            const wasLongTriggered = state.input.enterLongTriggered;
-            state.input.enterLongTriggered = false;
-            state.input.enterHeld = false;
-            if (e.detail.reason === 'too-short' && !wasLongTriggered) {
-                selectCurrentItem();
-            }
-        }
-    });
+    // scan-access.js cancels filtered inputs. They must never trigger a move.
 }
 
 function handleKeyDown(e) {
     if (e.repeat) return;
-    
+
     if (e.code === 'Space') {
         if (!state.input.spaceHeld && !state.timers.space && !state.timers.spaceRepeat) {
             state.input.spaceHeld = true;
@@ -921,7 +971,7 @@ function handleKeyDown(e) {
                 state.timers.space = null;
             }, config.longPress);
         }
-    } 
+    }
     else if (e.code === 'Enter') {
         if (!state.input.enterHeld && !state.timers.enter) {
             state.input.enterHeld = true;
@@ -936,16 +986,17 @@ function handleKeyDown(e) {
 }
 
 function handleKeyUp(e) {
+    if ((e.code==='Space' && !state.input.spaceHeld) || (e.code==='Enter' && !state.input.enterHeld)) return;
     if (e.code === 'Space') {
         clearTimeout(state.timers.space);
         state.timers.space = null;
-        
+
         const wasBackwardScanning = state.timers.spaceRepeat !== null;
         if (state.timers.spaceRepeat) {
             clearInterval(state.timers.spaceRepeat);
             state.timers.spaceRepeat = null;
         }
-        
+
         if (!wasBackwardScanning) {
             scanNext();
         }
@@ -956,7 +1007,7 @@ function handleKeyUp(e) {
             clearTimeout(state.timers.enter);
             state.timers.enter = null;
         }
-        
+
         if (!state.input.enterLongTriggered) {
             selectCurrentItem();
         }
@@ -967,7 +1018,7 @@ function handleKeyUp(e) {
 
 function scanNext() {
     playSound('scan');
-    
+
     if (state.mode === 'game') {
         if (state.scanItems.length === 0) return;
         state.scanIndex = (state.scanIndex + 1) % state.scanItems.length;
@@ -988,7 +1039,7 @@ function scanNext() {
 
 function scanPrev() {
     playSound('scan');
-    
+
     if (state.mode === 'game') {
         if (state.scanItems.length === 0) return;
         state.scanIndex = (state.scanIndex - 1 + state.scanItems.length) % state.scanItems.length;
@@ -1009,7 +1060,7 @@ function scanPrev() {
 function startBackwardScanLoop() {
     scanPrev();
     const interval = window.NarbeScanManager ? window.NarbeScanManager.getScanInterval() : config.scanSpeeds[settings.scanSpeedIndex].val;
-    
+
     state.timers.spaceRepeat = setInterval(() => {
         scanPrev();
     }, interval);
@@ -1032,8 +1083,8 @@ function selectCurrentItem() {
             if (state.pauseIndex < 0) return;
             const m = state.pauseMenuState === 'main' ? menus.pause : menus.pauseSettings;
             item = m[state.pauseIndex];
-        }
-        
+        } else if (state.mode === 'gameover') item = menus.gameover[state.gameoverIndex];
+
         if (item && item.action) {
             playSound('select');
             item.action();
@@ -1044,43 +1095,14 @@ function selectCurrentItem() {
 // --- Highlighting UI ---
 
 function updateHighlights() {
-    if (state.mode === 'menu' || state.mode === 'pause') {
-        document.querySelectorAll('.menu-button').forEach(b => {
-            b.classList.remove('highlight');
-            b.style.borderColor = 'transparent';
-            b.style.backgroundColor = 'rgba(255, 255, 255, 0.9)';
-            b.style.color = '#333';
-        });
-        
-        let container = state.mode === 'menu' ? 'menu-container' : 'pause-overlay';
-        let idx = state.mode === 'menu' ? state.menuIndex : state.pauseIndex;
-        
-        const btn = document.getElementById(`btn-${container}-${idx}`);
-        if (!btn) {
-            const c = document.getElementById(container === 'pause-overlay' ? 'pause-overlay' : 'menu-container');
-            const buttons = c.querySelectorAll('button');
-            if (buttons[idx]) {
-                highlightButton(buttons[idx]);
-            }
-        } else {
-            highlightButton(btn);
-        }
-    }
-}
-
-function highlightButton(btn) {
-    btn.classList.add('highlight');
-    const uiColor = highlightColors[settings.highlightColorIndex];
-    
-    if (settings.highlightStyle === 'full') {
-        btn.style.backgroundColor = uiColor;
-        btn.style.color = '#000';
-        btn.style.borderColor = 'transparent';
-    } else {
-        btn.style.backgroundColor = 'rgba(255, 255, 255, 0.9)';
-        btn.style.color = '#333';
-        btn.style.borderColor = uiColor;
-        btn.style.borderWidth = '6px';
+    document.querySelectorAll('.menu-button.highlight').forEach(b=>b.classList.remove('highlight'));
+    const parent = state.mode === 'menu' ? 'menu-container' : 'pause-overlay';
+    const index = state.mode === 'menu' ? state.menuIndex :
+        state.mode === 'gameover' ? state.gameoverIndex : state.pauseIndex;
+    const target = document.getElementById('btn-' + parent + '-' + index);
+    if (target) {
+        target.classList.add('highlight');
+        target.scrollIntoView({block:'nearest'});
     }
 }
 
@@ -1091,11 +1113,11 @@ function updateGameHighlights() {
         a.style.boxShadow = '';
         a.style.backgroundColor = '';
     });
-    
+
     // Clear old preview pieces and target cells
     document.querySelectorAll('.piece.preview').forEach(p => p.remove());
     document.querySelectorAll('.cell.preview-target').forEach(c => c.classList.remove('preview-target'));
-    
+
     // Update disabled state
     for (let c = 0; c < config.cols; c++) {
         const arrow = document.getElementById(`arrow-${c}`);
@@ -1107,14 +1129,15 @@ function updateGameHighlights() {
             }
         }
     }
-    
+
+    if (state.mode !== 'game' || (state.gameMode==='single' && state.turn === -1)) return;
     if (state.scanItems.length === 0) return;
     if (state.scanIndex < 0 || state.scanIndex >= state.scanItems.length) return;
-    
+
     const item = state.scanItems[state.scanIndex];
     if (item.type === 'column') {
         const color = highlightColors[settings.highlightColorIndex];
-        
+
         // Highlight the arrow
         const arrow = document.getElementById(`arrow-${item.col}`);
         if (arrow) {
@@ -1126,19 +1149,19 @@ function updateGameHighlights() {
                 arrow.style.boxShadow = `inset 0 0 0 6px ${color}, 0 0 20px ${color}`;
             }
         }
-        
+
         // Show preview piece where it will land
         const targetRow = getDropRow(item.col);
         if (targetRow !== -1) {
             const cell = document.getElementById(`cell-${targetRow}-${item.col}`);
             if (cell) {
                 cell.classList.add('preview-target');
-                
+
                 // Add preview piece
                 const preview = document.createElement('div');
                 preview.className = 'piece preview';
                 const colorIndex = state.turn === 1 ? settings.p1ColorIndex : settings.p2ColorIndex;
-                preview.style.backgroundColor = playerColors[colorIndex].hex;
+                preview.dataset.player = state.turn === 1 ? '1' : '2';
                 preview.style.color = playerColors[colorIndex].hex; // For box-shadow currentColor
                 cell.appendChild(preview);
             }
@@ -1179,7 +1202,7 @@ function announceCurrentMenuItem() {
         const m = state.pauseMenuState === 'main' ? menus.pause : menus.pauseSettings;
         item = m[state.pauseIndex];
     }
-    
+
     if (item) {
         let t = typeof item.text === 'function' ? item.text() : item.text;
         t = t.replace(/<[^>]*>?/gm, '');
@@ -1196,12 +1219,12 @@ function announceCurrentGameItem() {
 }
 
 function startAutoScan() {
-    resetAutoScan(); 
+    resetAutoScan();
 }
 
 function resetAutoScan() {
     if (state.timers.autoScan) clearInterval(state.timers.autoScan);
-    
+
     const isAuto = (typeof window.NarbeScanManager !== 'undefined') ? window.NarbeScanManager.getSettings().autoScan : settings.autoScan;
 
     if (isAuto) {
@@ -1214,24 +1237,23 @@ function resetAutoScan() {
     }
 }
 
-function applyTheme() {
-    const theme = themes[settings.themeIndex];
-    if (theme) {
-        document.body.style.background = theme.bg;
-        document.body.style.backgroundSize = "cover";
-        document.body.style.backgroundAttachment = "fixed";
-    }
+const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function reducedMotion() {
+    return settings.motion === 'reduced' || (settings.motion === 'system' && systemMotion.matches);
 }
-
-function showTurnNotification(text, duration = 1500) {
-    const el = document.getElementById('status-display');
-    if (!el) return;
-    el.innerText = text;
-    el.classList.add('visible');
-    
-    if (state.timers.status) clearTimeout(state.timers.status);
-    
-    state.timers.status = setTimeout(() => {
-        el.classList.remove('visible');
-    }, duration);
+systemMotion.addEventListener('change',applyTheme);
+function applyTheme() {
+    Boardwalk.setTheme(settings.themeIndex);
+    const root = document.body;
+    root.dataset.experience = settings.experience;
+    root.dataset.highlight = settings.highlightStyle;
+    root.classList.toggle('contrast',settings.highContrast);
+    root.classList.toggle('reduced',reducedMotion());
+    root.style.setProperty('--focus',highlightColors[settings.highlightColorIndex]);
+    root.style.setProperty('--p1',playerColors[settings.p1ColorIndex].hex);
+    root.style.setProperty('--p2',playerColors[settings.p2ColorIndex].hex);
+    // Keep the symbols legible when a player selects a darker custom chip.
+    const mark = index => [0,2,4].includes(index) ? '#fff8ef' : '#130e25';
+    root.style.setProperty('--stamp1',mark(settings.p1ColorIndex));
+    root.style.setProperty('--stamp2',mark(settings.p2ColorIndex));
 }
