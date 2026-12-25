@@ -175,6 +175,8 @@ function init() {
     // Scan Manager Integration - sync settings across apps
     if (window.NarbeScanManager) {
         window.NarbeScanManager.subscribe(() => {
+            const controls = document.querySelector('.controls');
+            if (controls) controls.textContent = controlHint();
             // If auto scan setting changed, restart or stop accordingly
             if (window.NarbeScanManager.getSettings().autoScan) {
                 startAutoScan();
@@ -472,7 +474,7 @@ function renderMenu(menuName, menuItems, containerId = 'menu-container') {
     if (menuName === 'main') {
         const note = document.createElement('p');
         note.className = 'controls';
-        note.textContent = 'Space to scan · Enter to select';
+        note.textContent = controlHint();
         container.appendChild(note);
     }
     // Add Buttons
@@ -494,6 +496,11 @@ function renderMenu(menuName, menuItems, containerId = 'menu-container') {
     });
 
     updateHighlights();
+}
+
+function controlHint() {
+    const { auto, scan, select } = window.NarbeSwitchInput.hints();
+    return (auto ? 'Auto Scan' : scan + ' to scan') + ' · ' + select + ' to select';
 }
 
 function showMainMenu() {
